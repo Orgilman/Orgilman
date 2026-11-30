@@ -1,0 +1,14 @@
+{
+  "name": "erhem-smart-guide",
+  "version": "1.0.0",
+  "description": "Эрхэм найз — үйлчлүүлэгчийн ухаалаг хөтөч: хүлээлт тооцоолох, ачаалал багатай үйлчилгээ рүү чиглүүлэх, сэтгэл ханамж цуглуулах систем",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "start": "node --no-warnings=ExperimentalWarning src/server.js",
+    "demo": "node --no-warnings=ExperimentalWarning scripts/demo.js",
+    "token:staff": "node --no-warnings=ExperimentalWarning scripts/staff-token.js",
+    "test": "node --no-warnings=ExperimentalWarning --test test/*.test.js"
+  }
+}
