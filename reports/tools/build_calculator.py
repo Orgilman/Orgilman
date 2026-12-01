@@ -614,7 +614,7 @@ prow("Эмнэлгийн нэгдсэн картын оноо S (KPI_карт-а
 prow("K_q доод утга", 0.8, NUM2, "", "", "p_kqmin")
 prow("K_q дээд утга", 1.2, NUM2, "", "", "p_kqmax")
 prow("K_q доод утгад харгалзах оноо", 0.60, PCT, "", "", "p_kqlo")
-prow("K_q дээд утгад харгалзах оноо", 1.00, PCT, "", "", "p_kqhi")
+prow("K_q дээд утгад харгалзах оноо", 1.10, PCT, "", "", "p_kqhi")
 prow("Эмнэлгийн чанарын коэффициент K_q", "=MAX(p_kqmin,MIN(p_kqmax,p_kqmin+(p_shosp-p_kqlo)/(p_kqhi-p_kqlo)*(p_kqmax-p_kqmin)))", NUM3, "", "", "p_kq", is_input=False)
 prow("Туркийн томьёогоор сан P", "=(p_remd+p_rpaid-p_rded)*p_alpha*p_kq+p_fstat", MNT, "₮", "P = (R_ЭМД + R_төлбөртэй − D) × α × K_q + хуулийн сан", "p_trP", is_input=False)
 prow("Туркийн загварт хэрэглэх сан", "=IF(p_trsrc=1,p_fund,p_trP)", MNT, "₮", "", "p_trpool", is_input=False)
@@ -1149,10 +1149,9 @@ put(ws, "K%d" % rr, '=MAX(%s)' % RAC, fmt=PCT)
 ES = GS + 8
 section(ws, "A%d" % (ES - 1), "3. Тэгш байдлын үзүүлэлт")
 header(ws, ES, 1, ["Үзүүлэлт", "Тайлбар", "Шударга загвар", "Турк-тохируулсан"])
-TXnet = "%s!$X$%d:$X$%d" % (ST, T0, T1)
 eq = [
     ("Хамгийн их ÷ хамгийн бага урамшуулал (₮, >0)", "Шагналыг оруулаагүй",
-     '=IFERROR(_xlfn.MAXIFS(%s,%s,">0")/_xlfn.MINIFS(%s,%s,">0"),0)' % ("%s!$V$%d:$V$%d" % (ST, T0, T1), "%s!$V$%d:$V$%d" % (ST, T0, T1), "%s!$V$%d:$V$%d" % (ST, T0, T1), "%s!$V$%d:$V$%d" % (ST, T0, T1)),
+     '=IFERROR(_xlfn.MAXIFS(%s,%s,">0")/_xlfn.MINIFS(%s,%s,">0"),0)' % ("%s!$W$%d:$W$%d" % (ST, T0, T1), "%s!$W$%d:$W$%d" % (ST, T0, T1), "%s!$W$%d:$W$%d" % (ST, T0, T1), "%s!$W$%d:$W$%d" % (ST, T0, T1)),
      '=IFERROR(_xlfn.MAXIFS(%s,%s,">0")/_xlfn.MINIFS(%s,%s,">0"),0)' % (RAB, RAB, RAB, RAB), "0.0\"x\""),
     ("Хамгийн их ÷ хамгийн бага урамшууллын % (>0)", "Үндсэн цалинд эзлэх хувиар",
      '=IFERROR(_xlfn.MAXIFS(%s,%s,">0")/_xlfn.MINIFS(%s,%s,">0"),0)' % (TY, TY, TY, TY),
@@ -1162,7 +1161,7 @@ eq = [
     ("Эмчийн дундаж % ÷ сувилахуйн дундаж %", "1.0 = ижил хувь",
      '=IFERROR(E16/E17,0)', '=IFERROR(I16/I17,0)', "0.00\"x\""),
     ("Урамшуулал 0 авсан ажилтны тоо", "",
-     '=COUNTIFS(%s,"<>",%s,0)' % (TCODE, "%s!$V$%d:$V$%d" % (ST, T0, T1)), '=COUNTIFS(%s,"<>",%s,0)' % ("%s!$C$%d:$C$%d" % (SR, R0, R1), RAB), "0"),
+     '=COUNTIFS(%s,"<>",%s,0)' % (TCODE, "%s!$W$%d:$W$%d" % (ST, T0, T1)), '=COUNTIFS(%s,"<>",%s,0)' % ("%s!$C$%d:$C$%d" % (SR, R0, R1), RAB), "0"),
     ("Дээд хувь бүх мэргэжилд ижил эсэх", "Шударга: p_band + p_gmax", "=p_maxpct", "Бүлгээр 30–60% (тохируулсан) / 225–850% (Турк)", PCT),
 ]
 for i, (lab, nt, f1, f2, fm) in enumerate(eq):
