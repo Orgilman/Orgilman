@@ -51,6 +51,8 @@ export class ErhemGuideClient {
   switchPoint(stepId, servicePointId) {
     return this._req('POST', `/api/v1/visits/${this.visitId}/steps/${stepId}/switch`, { service_point_id: servicePointId });
   }
+  /** Ирэлтийн TAT: үйлчилгээ бүрийн хүлээлт / үйлчилгээ / нийт хугацаа, хариуны төлөв. */
+  getTat() { return this._req('GET', `/api/v1/visits/${this.visitId}/tat`); }
   cancel() { return this._req('POST', `/api/v1/visits/${this.visitId}/cancel`); }
   /** Үйлчилгээний дараах сэтгэл ханамж: { overall, wait_rating, staff_rating, guide_rating, nps, step_ratings, tags, comment } */
   submitSurvey(survey) { return this._req('POST', `/api/v1/visits/${this.visitId}/survey`, survey); }
@@ -63,11 +65,12 @@ export class ErhemGuideClient {
   }
 
   /**
-   * Тогтмол шинэчлэлт. Дуудагдах үед onCalled, шат солигдох үед onPhase дуудагдана.
+   * Тогтмол шинэчлэлт. Дуудагдах үед onCalled, шат солигдох үед onPhase, хариу бэлэн болоход onResultReady дуудагдана.
    * Дараалал ойртох тусам илүү олон шалгана. Буцаах функц нь зогсооно.
    */
-  subscribe(onState, { onCalled, onPhase, onError } = {}) {
+  subscribe(onState, { onCalled, onPhase, onResultReady, onError } = {}) {
     let stopped = false; let timer = null; let lastCalled = null; let lastPhase = null;
+    let readySeen = null; // эхний ачааллаар аль хэдийн бэлэн байсныг мэдэгдэхгүй
     const loop = async () => {
       if (stopped) return;
       let delay = 15000;
@@ -78,9 +81,12 @@ export class ErhemGuideClient {
         const called = s.current?.status === 'called' ? s.current.step_id : null;
         if (called && called !== lastCalled) onCalled?.(s.current, s);
         lastCalled = called;
+        const ready = (s.results || []).filter((r) => r.status === 'ready');
+        if (readySeen) for (const r of ready) if (!readySeen.has(r.step_id)) onResultReady?.(r, s);
+        readySeen = new Set(ready.map((r) => r.step_id));
         if (s.current?.status === 'called' || (s.current && s.current.wait_min <= 5)) delay = 5000;
         else if (s.phase === 'in') delay = 10000;
-        else if (s.phase === 'closed') delay = 60000;
+        else if (s.phase === 'closed') delay = (s.results || []).some((r) => r.status === 'pending') ? 30000 : 120000;
       } catch (e) {
         onError?.(e);
         if (e.status === 401) { stopped = true; return; }

@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS service_types (
   name            TEXT NOT NULL,
   default_minutes REAL NOT NULL,              -- түүх байхгүй үед ашиглах дундаж үйлчилгээний хугацаа
   comfort_minutes REAL NOT NULL DEFAULT 15,   -- үйлчлүүлэгчид тухтай гэж тооцох хүлээлтийн дээд хязгаар
+  tat_target_min  REAL,                       -- TAT зорилт: дараалалд орсноос үйлчилгээ дуусах хүртэл (NULL бол comfort + default)
+  result_target_min REAL,                     -- хариу гарах TAT зорилт (үйлчилгээ дууссанаас хариу баталгаажих хүртэл). NULL = хариугүй үйлчилгээ
   priority        INTEGER NOT NULL DEFAULT 0, -- их тоотой нь түрүүлж (жишээ нь өлөн үед цус өгөх)
   prep_tips       TEXT NOT NULL DEFAULT '[]', -- JSON: бэлтгэлийн зөвлөмжүүд
   UNIQUE (org_id, code)
@@ -71,11 +73,13 @@ CREATE TABLE IF NOT EXISTS visit_steps (
   queued_at          TEXT,
   called_at          TEXT,
   started_at         TEXT,
-  ended_at           TEXT
+  ended_at           TEXT,
+  result_ready_at    TEXT   -- [ЭМ] хариу баталгаажсан цаг (HIS/LIS-ээс). Хариуны утгыг энэ системд хадгалахгүй
 );
 CREATE INDEX IF NOT EXISTS ix_steps_visit ON visit_steps(visit_id);
 CREATE INDEX IF NOT EXISTS ix_steps_point_status ON visit_steps(service_point_id, status);
 CREATE INDEX IF NOT EXISTS ix_steps_point_ended ON visit_steps(service_point_id, ended_at);
+CREATE INDEX IF NOT EXISTS ix_steps_org_ended ON visit_steps(org_id, ended_at);
 
 CREATE TABLE IF NOT EXISTS ticket_counters (
   service_point_id TEXT NOT NULL,
@@ -127,8 +131,21 @@ export function openDb(path = ':memory:') {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL;');
+  migrate(db);
   db.exec(SCHEMA);
   return db;
+}
+
+/** Хуучин өгөгдлийн санд шинэ баганыг нэмнэ (CREATE TABLE IF NOT EXISTS нь баганыг нэмдэггүй). */
+function migrate(db) {
+  const hasTable = (t) => !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(t);
+  const ensure = (table, col, ddl) => {
+    if (!hasTable(table)) return;
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+  };
+  ensure('service_types', 'tat_target_min', 'tat_target_min REAL');
+  ensure('service_types', 'result_target_min', 'result_target_min REAL');
+  ensure('visit_steps', 'result_ready_at', 'result_ready_at TEXT');
 }
 
 /** Олон бичилтийг нэг транзакцид гүйцэтгэнэ. */

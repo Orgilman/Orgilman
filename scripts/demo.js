@@ -7,7 +7,7 @@ import { loadConfig } from '../src/config.js';
 import { openDb } from '../src/db.js';
 import { createApp } from '../src/app.js';
 import { seedOrg, seedHistory, mulberry32, VISIT_TEMPLATES } from '../src/seed.js';
-import { createVisit, checkIn, staffTransition } from '../src/services/visits.js';
+import { createVisit, checkIn, staffTransition, markResultReady } from '../src/services/visits.js';
 import { issuePatientToken, issueStaffToken } from '../src/auth.js';
 import { serviceTimeStats, minutesBetween } from '../src/engine/estimator.js';
 
@@ -70,6 +70,14 @@ function tick() {
       if (next?.status === 'queued') staffTransition(db, ORG, next.id, 'call', { ...sys, now });
       else if (next?.status === 'called' && minutesBetween(next.called_at, now) >= 1.5) staffTransition(db, ORG, next.id, 'start', { ...sys, now });
     }
+  }
+  // LIS / оношилгооны эмчийг дуурайж хариуг баталгаажуулна
+  const awaiting = db.prepare(`SELECT s.id, s.ended_at, t.result_target_min FROM visit_steps s JOIN service_types t ON t.id = s.service_type_id
+    WHERE s.org_id = ? AND s.status = 'done' AND s.result_ready_at IS NULL AND t.result_target_min IS NOT NULL AND s.ended_at >= ?`)
+    .all(ORG, new Date(now.getTime() - 6 * 3600000).toISOString());
+  for (const s of awaiting) {
+    if (!plannedDur.has(`r:${s.id}`)) plannedDur.set(`r:${s.id}`, s.result_target_min * (0.4 + rand() * 0.9));
+    if (minutesBetween(s.ended_at, now) >= plannedDur.get(`r:${s.id}`)) markResultReady(db, ORG, s.id, { ...sys, now });
   }
   if (rand() < 0.25) newWalkIn();
 }

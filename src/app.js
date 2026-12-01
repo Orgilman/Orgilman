@@ -6,8 +6,9 @@ import { createRouter, readJson, send, sendError, unauthorized, forbidden, badRe
 import { verifyToken, issuePatientToken, issueStaffToken, safeEqual, STAFF_ROLES } from './auth.js';
 import {
   createVisit, checkIn, updateLocation, switchPoint, cancelVisit, staffTransition, updatePoint,
-  buildGuide, publicLoad, staffBoard, getVisit,
+  buildGuide, publicLoad, staffBoard, getVisit, markResultReady,
 } from './services/visits.js';
+import { tatReport, visitTat } from './engine/tat.js';
 import { submitSurvey, exportSurveys, analytics } from './services/surveys.js';
 import { createEmitter } from './services/events.js';
 import { audit } from './services/audit.js';
@@ -22,7 +23,11 @@ const CAN = {
   step: STAFF_ROLES,
   point: ['admin', 'reception', 'nurse'],
   analytics: ['admin'],
+  tat: STAFF_ROLES,                          // нэгтгэсэн TAT — өвчтөний мэдээлэлгүй
+  result: ['lab', 'doctor', 'nurse', 'admin'], // хариу баталгаажсаныг тэмдэглэх
 };
+
+const STEP_ACTIONS = ['call', 'start', 'finish', 'skip', 'result'];
 
 export function createApp({ db, cfg, clock = () => new Date(), emitter = createEmitter(cfg) }) {
   const r = createRouter();
@@ -57,6 +62,16 @@ export function createApp({ db, cfg, clock = () => new Date(), emitter = createE
     throw unauthorized();
   };
   const ctxOf = (req, actor) => ({ actor, ip: ipOf(req), emitter, now: clock() });
+  /** HIS-ээс ирсэн үйл явдлын цаг: өгөөгүй бол одоо; ирээдүй эсвэл 24 цагаас хуучин бол татгалзана. */
+  const eventTime = (at) => {
+    const now = clock();
+    if (at == null) return now;
+    const t = new Date(at);
+    if (Number.isNaN(t.getTime())) throw badRequest('at буруу огноо');
+    if (t.getTime() > now.getTime() + 60000) throw badRequest('at ирээдүйн цаг байна');
+    if (t.getTime() < now.getTime() - 86400000) throw badRequest('at 24 цагаас хуучин байна');
+    return t;
+  };
 
   // ── Олон нийтэд нээлттэй (өвчтөний мэдээлэлгүй) ──
   r.get('/api/v1/health', () => ({ ok: true }));
@@ -82,6 +97,10 @@ export function createApp({ db, cfg, clock = () => new Date(), emitter = createE
     switchPoint(db, p.org, params.id, params.stepId, body.service_point_id, ctxOf(req, p.actor));
     return buildGuide(db, p.org, params.id, clock());
   });
+  r.get('/api/v1/visits/:id/tat', ({ req, params }) => {
+    const p = patientFor(req, params.id);
+    return visitTat(db, p.org, getVisit(db, p.org, params.id), clock());
+  });
   r.post('/api/v1/visits/:id/cancel', ({ req, params }) => {
     const p = patientFor(req, params.id);
     cancelVisit(db, p.org, params.id, ctxOf(req, p.actor));
@@ -99,10 +118,15 @@ export function createApp({ db, cfg, clock = () => new Date(), emitter = createE
   });
   r.get('/api/v1/staff/board', ({ req }) => staffBoard(db, staff(req, 'board').org, clock()));
   r.post('/api/v1/staff/steps/:stepId/:action', ({ req, params }) => {
-    const p = staff(req, 'step');
-    if (!['call', 'start', 'finish', 'skip'].includes(params.action)) throw notFound();
+    if (!STEP_ACTIONS.includes(params.action)) throw notFound();
+    const p = staff(req, params.action === 'result' ? 'result' : 'step');
+    if (params.action === 'result') return markResultReady(db, p.org, params.stepId, ctxOf(req, p.actor));
     staffTransition(db, p.org, params.stepId, params.action, ctxOf(req, p.actor));
     return { ok: true };
+  });
+  r.get('/api/v1/staff/tat', ({ req, url }) => {
+    const p = staff(req, 'tat');
+    return tatReport(db, p.org, { days: url.searchParams.get('days'), serviceCode: url.searchParams.get('service') }, clock());
   });
   r.patch('/api/v1/staff/points/:id', ({ req, params, body }) => {
     const p = staff(req, 'point');
@@ -135,6 +159,25 @@ export function createApp({ db, cfg, clock = () => new Date(), emitter = createE
   r.get('/api/v1/integration/surveys', ({ req, url }) => {
     const i = integration(req);
     return { surveys: exportSurveys(db, i.org, { since: url.searchParams.get('since'), limit: url.searchParams.get('limit') }, ctxOf(req, i.actor)) };
+  });
+  // HIS / LIS урсгалын цагийг өөрөө илгээх (бодит цагаар `at`). TAT-ыг HIS-ийн цагаар тооцно.
+  r.post('/api/v1/integration/steps/:stepId/events', ({ req, params, body }) => {
+    const i = integration(req);
+    if (!STEP_ACTIONS.includes(body.action)) throw badRequest(`action: ${STEP_ACTIONS.join(', ')}`);
+    const ctx = { ...ctxOf(req, i.actor), now: eventTime(body.at) };
+    if (body.action === 'result') return markResultReady(db, i.org, params.stepId, ctx);
+    staffTransition(db, i.org, params.stepId, body.action, ctx);
+    return { ok: true };
+  });
+  r.get('/api/v1/integration/tat', ({ req, url }) => {
+    const i = integration(req);
+    return tatReport(db, i.org, { days: url.searchParams.get('days'), serviceCode: url.searchParams.get('service') }, clock());
+  });
+  r.get('/api/v1/integration/visits/:id/tat', ({ req, params }) => {
+    const i = integration(req);
+    const v = getVisit(db, i.org, params.id);
+    audit(db, { orgId: i.org, actor: i.actor, action: 'read', resourceType: 'visit_tat', resourceId: v.id, patientRef: v.patient_ref, ip: ipOf(req), now: clock() });
+    return visitTat(db, i.org, v, clock());
   });
   r.get('/api/v1/integration/analytics', ({ req, url }) => {
     const i = integration(req);

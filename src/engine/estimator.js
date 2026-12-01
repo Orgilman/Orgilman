@@ -83,13 +83,15 @@ export function comfortLevel(waitMin, comfortMinutes) {
 export function pointLoad(db, point, type, now = new Date()) {
   const { avgMin, samples } = serviceTimeStats(db, point.id, type.default_minutes, now);
   const active = db.prepare(`
-    SELECT id, status, queued_at, called_at, started_at FROM visit_steps
+    SELECT id, status, ticket_no, queued_at, called_at, started_at FROM visit_steps
     WHERE service_point_id = ? AND status IN ('queued','called','in_service')`).all(point.id);
   const inService = active.filter((s) => s.status === 'in_service');
   // Дуудагдсан хүмүүс түрүүлнэ, дараа нь дараалалд орсон дарааллаар
   const waiting = active.filter((s) => s.status !== 'in_service').sort((a, b) => {
     if (a.status !== b.status) return a.status === 'called' ? -1 : 1;
-    return String(a.queued_at).localeCompare(String(b.queued_at)) || a.id.localeCompare(b.id);
+    // Ижил цагт орсон бол тасалбарын дугаараар (цэг дээр дараалалд орсон дараалал)
+    return String(a.queued_at).localeCompare(String(b.queued_at))
+      || String(a.ticket_no ?? '').localeCompare(String(b.ticket_no ?? '')) || a.id.localeCompare(b.id);
   });
   const remaining = inService.map((s) => {
     const elapsed = minutesBetween(s.started_at, now);

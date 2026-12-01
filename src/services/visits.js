@@ -6,6 +6,7 @@ import { loadContext, planSteps, bestPointFor, switchSuggestion, walkMinutes } f
 import { minutesBetween, localParts, round1, comfortLevel } from '../engine/estimator.js';
 import { prepTips, bestTimes } from '../engine/advisor.js';
 import { audit } from './audit.js';
+import { stepSegments, targetsOf, typicalTatByType, resultStatus, visitTat } from '../engine/tat.js';
 import { badRequest, conflict, notFound, UUID_RE } from '../http/util.js';
 
 const ACTIVE = ['queued', 'called', 'in_service'];
@@ -183,6 +184,9 @@ export function staffTransition(db, orgId, stepId, action, { actor, ip, emitter,
     if (!step) throw notFound();
     if (!t.from.includes(step.status)) throw conflict(`Төлөв «${step.status}» үед «${action}» хийх боломжгүй`);
     const iso = now.toISOString();
+    // TAT зөв гарахын тулд цагийн дараалал алдагдахгүй (HIS хоцорч илгээсэн үед ч)
+    const last = [step.queued_at, step.called_at, step.started_at].filter(Boolean).sort().at(-1);
+    if (last && iso < last) throw badRequest('Үйл явдлын цаг өмнөх үйл явдлаас эрт байна');
     const extra = action === 'start' && !step.called_at ? ', called_at = @iso' : '';
     db.prepare(`UPDATE visit_steps SET status = @to, ${t.stamp} = @iso${extra} WHERE id = @id`).run({ to: t.to, iso, id: step.id });
     const visit = getVisit(db, orgId, step.visit_id);
@@ -198,6 +202,31 @@ export function staffTransition(db, orgId, stepId, action, { actor, ip, emitter,
       if (fresh.status === 'active') advance(db, fresh, { actor: { type: 'system', id: 'router' }, emitter, now });
     }
     return true;
+  });
+}
+
+/**
+ * Хариу баталгаажсан (LIS/HIS-ээс, эсвэл ажилтан). Зөвхөн хариутай үйлчилгээнд (result_target_min тохируулсан).
+ * Хариуны утга энэ системд ирэхгүй — зөвхөн «бэлэн болсон» цаг.
+ */
+export function markResultReady(db, orgId, stepId, { actor, ip, emitter, now = new Date() }) {
+  return tx(db, () => {
+    const step = db.prepare('SELECT * FROM visit_steps WHERE id = ? AND org_id = ?').get(stepId, orgId);
+    if (!step) throw notFound();
+    const type = db.prepare('SELECT * FROM service_types WHERE id = ?').get(step.service_type_id);
+    if (targetsOf(type).result_target_min == null) throw conflict('Энэ үйлчилгээ хариугүй');
+    if (step.status !== 'done') throw conflict('Үйлчилгээ дуусаагүй байна');
+    if (step.result_ready_at) throw conflict('Хариу аль хэдийн бүртгэгдсэн');
+    const iso = now.toISOString();
+    if (iso < step.ended_at) throw badRequest('Хариуны цаг үйлчилгээ дуусахаас эрт байна');
+    db.prepare('UPDATE visit_steps SET result_ready_at = ? WHERE id = ?').run(iso, step.id);
+    const visit = getVisit(db, orgId, step.visit_id);
+    const tat = stepSegments({ ...step, result_ready_at: iso }, now).result_min;
+    audit(db, { orgId, actor, action: 'update', resourceType: 'visit_step', resourceId: step.id, patientRef: visit.patient_ref, ip, now,
+      changes: { before: { result_ready_at: null }, after: { result_ready_at: iso } } });
+    emitter?.emit('step.result_ready', { visit_id: visit.id, step_id: step.id, org_id: orgId, patient_ref: visit.patient_ref,
+      service_code: type.code, result_tat_min: tat, within_target: tat <= type.result_target_min });
+    return { result_ready_at: iso, result_min: tat };
   });
 }
 
@@ -257,17 +286,26 @@ export function buildGuide(db, orgId, visitId, now = new Date()) {
   const from = v.current_floor != null ? { floor: v.current_floor, wing: v.current_wing } : null;
   const typeName = (s) => ctx.types.get(s.service_type_id)?.name;
   const survey = db.prepare('SELECT id, created_at FROM surveys WHERE visit_id = ?').get(v.id);
+  const typical = typicalTatByType(db, orgId, now);
 
   const phase = v.status === 'planned' ? 'pre'
     : v.status === 'active' ? 'in'
       : v.status === 'completed' && !survey ? 'post' : 'closed';
 
-  const completed = steps.filter((s) => s.status === 'done' || s.status === 'skipped').map((s) => ({
-    step_id: s.id, service: typeName(s), status: s.status,
-    point: pointView(ctx.pointsById.get(s.service_point_id)),
-    wait_min: s.started_at && s.queued_at ? round1(minutesBetween(s.queued_at, s.started_at)) : null,
-    service_min: s.started_at && s.ended_at ? round1(minutesBetween(s.started_at, s.ended_at)) : null,
-  }));
+  const completed = steps.filter((s) => s.status === 'done' || s.status === 'skipped').map((s) => {
+    const type = ctx.types.get(s.service_type_id);
+    const seg = stepSegments(s, now);
+    return {
+      step_id: s.id, service: type.name, service_code: type.code, status: s.status,
+      point: pointView(ctx.pointsById.get(s.service_point_id)),
+      // хүлээлт = дараалалд орсноос үйлчилгээ эхлэх хүртэл (дуудлагын дараах алхалтыг оруулаад)
+      wait_min: s.started_at && s.queued_at ? round1(minutesBetween(s.queued_at, s.started_at)) : null,
+      service_min: seg.service_min,
+      tat: { wait_min: seg.wait_min, response_min: seg.response_min, service_min: seg.service_min, total_min: seg.total_min,
+        target_min: targetsOf(type).tat_target_min, typical_min: typical.get(type.id)?.median_total_min ?? null },
+      result: resultStatus(s, type, typical.get(type.id), now),
+    };
+  });
 
   const result = {
     visit: {
@@ -318,6 +356,15 @@ export function buildGuide(db, orgId, visitId, now = new Date()) {
       comfort: comfortLevel(pointClosed ? Infinity : waitMin, type.comfort_minutes), free_minutes: freeMinutes,
       expected_service_min: round1(remainingService), message,
       switch_suggestion: switchSuggestion(ctx, cur, from),
+      // TAT: энэ үйлчилгээнд одоог хүртэл зарцуулсан + дуусах хүртэл үлдсэн
+      tat: {
+        elapsed_min: stepSegments(cur, now).elapsed_min,
+        expected_total_min: round1((stepSegments(cur, now).elapsed_min || 0) + startOffset),
+        target_min: targetsOf(type).tat_target_min,
+        typical_min: typical.get(type.id)?.median_total_min ?? null,
+        result_expected_min: targetsOf(type).result_target_min == null ? null
+          : (typical.get(type.id)?.median_result_min ?? targetsOf(type).result_target_min),
+      },
     };
   }
 
@@ -333,6 +380,8 @@ export function buildGuide(db, orgId, visitId, now = new Date()) {
       step_id: o.step_id, service: type.name, service_code: type.code,
       point: pointView(ctx.pointsById.get(o.point_id)), available: !!o.point_id,
       eta_min: o.start_offset_min, wait_min: o.wait_min ?? null, service_min: o.service_min ?? null,
+      tat_min: o.end_offset_min != null && o.point_id ? round1(o.end_offset_min - (o.start_offset_min - Math.max(o.wait_min, o.walk_min))) : null,
+      typical_tat_min: typical.get(type.id)?.median_total_min ?? null,
       comfort: load ? comfortLevel(load._waitNew, type.comfort_minutes) : comfortLevel(Infinity, 0),
     };
   });
@@ -348,11 +397,24 @@ export function buildGuide(db, orgId, visitId, now = new Date()) {
         const type = ctx.types.get(tid);
         const pts = (ctx.pointsByType.get(tid) || []).map((p) => ctx.loads.get(p.id)).filter((l) => l.is_open);
         const minWait = pts.length ? Math.min(...pts.map((l) => l._waitNew)) : Infinity;
+        const ty = typical.get(tid);
         return { service: type.name, service_code: type.code, open_points: pts.length,
           waiting: pts.reduce((s, l) => s + l.waiting, 0),
+          typical_tat_min: ty?.median_total_min ?? null, p90_tat_min: ty?.p90_total_min ?? null,
+          typical_result_min: targetsOf(type).result_target_min == null ? null : (ty?.median_result_min ?? targetsOf(type).result_target_min),
           min_wait_min: Number.isFinite(minWait) ? round1(minWait) : null, comfort: comfortLevel(minWait, type.comfort_minutes) };
       }),
     };
+  }
+
+  // Ирэлтийн TAT хураангуй ба хариуны төлөв (явц / дараа / хаагдсан)
+  if (phase !== 'pre') {
+    const vt = visitTat(db, orgId, v, now, { typical });
+    result.tat = {
+      total_min: vt.total_min, wait_min: vt.wait_min, response_min: vt.response_min, service_min: vt.service_min,
+      other_min: vt.other_min, results_pending: vt.results_pending, results_ready: vt.results_ready,
+    };
+    result.results = completed.filter((c) => c.result).map((c) => ({ step_id: c.step_id, service: c.service, ...c.result }));
   }
 
   if (phase === 'post' || phase === 'closed') {
@@ -403,12 +465,21 @@ export function staffBoard(db, orgId, now = new Date()) {
       return {
         ...pointView(p), service: type.name, service_code: type.code, is_open: !!p.is_open, staff_count: p.staff_count,
         avg_service_min: load.avg_service_min, wait_new_min: load.wait_new_min, comfort: load.comfort,
-        in_service: mine.filter((r) => r.status === 'in_service').map((r) => ({
-          step_id: r.id, ticket_no: r.ticket_no, elapsed_min: round1(minutesBetween(r.started_at, now)) })),
+        tat_target_min: targetsOf(type).tat_target_min,
+        in_service: mine.filter((r) => r.status === 'in_service').map((r) => {
+          const tatSoFar = round1(minutesBetween(r.queued_at, now));
+          return { step_id: r.id, ticket_no: r.ticket_no, elapsed_min: round1(minutesBetween(r.started_at, now)),
+            tat_so_far_min: tatSoFar, over_target: tatSoFar > targetsOf(type).tat_target_min,
+            over_service: minutesBetween(r.started_at, now) > load.avg_service_min * 1.5 };
+        }),
         queue: load.queue.map((id) => {
           const r = mine.find((x) => x.id === id);
+          const waited = round1(minutesBetween(r.queued_at, now));
+          const est = round1(load.startByStep.get(id).minutes);
           return { step_id: id, ticket_no: r.ticket_no, status: r.status, locked: !!r.point_locked,
-            waited_min: round1(minutesBetween(r.queued_at, now)), est_start_min: round1(load.startByStep.get(id).minutes) };
+            waited_min: waited, est_start_min: est,
+            // хүлээсэн + үлдсэн хүлээлт + үйлчилгээ > TAT зорилт бол эрт анхааруулна
+            at_risk: waited + (Number.isFinite(est) ? est : 0) + load.avg_service_min > targetsOf(type).tat_target_min };
         }),
       };
     }),

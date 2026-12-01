@@ -79,6 +79,7 @@ await guide.submitSurvey({ overall: 5, nps: 9, tags: ['Хурдан шуурха
 | POST | `/api/v1/visits/:id/steps/:stepId/switch` | `{ service_point_id }` — шилжих саналыг хүлээн авах |
 | POST | `/api/v1/visits/:id/cancel` | ирэлт цуцлах |
 | POST | `/api/v1/visits/:id/survey` | `{ overall*, wait_rating, staff_rating, guide_rating, nps, step_ratings{stepId:1-5}, tags[], comment }` |
+| GET | `/api/v1/visits/:id/tat` | өөрийн ирэлтийн TAT (үйлчилгээ бүрээр), хариуны төлөв |
 | GET | `/api/v1/orgs/:org/load` | нийтийн ачаалал (токен шаардлагагүй) — апп нүүрний виджет |
 
 Бүх хүсэлт `Authorization: Bearer <patient_token>`.
@@ -93,6 +94,7 @@ await guide.submitSurvey({ overall: 5, nps: 9, tags: ['Хурдан шуурха
 | `step.called` | ажилтан дуудсан | **«Таны ээлж ирлээ»** push |
 | `step.rerouted` | өрөө солигдсон | шинэ өрөөний мэдэгдэл |
 | `step.started / finished / skipped` | | |
+| `step.result_ready` | LIS/HIS хариу баталгаажсан | «Таны шинжилгээний хариу гарлаа» push |
 | `visit.completed` | бүх үйлчилгээ дууссан | үнэлгээний урилга push |
 | `survey.submitted` | үнэлгээ ирсэн | CRM, чанарын алба (`needs_followup` бол эргэн холбогдох) |
 
@@ -108,7 +110,17 @@ X-Api-Key: …
 
 Экспорт бүр аудитын бүртгэлд (`action = export`) бичигдэнэ.
 
-## 5. Ажилтан
+## 5. TAT (HIS)
+
+Дэлгэрэнгүй: [TAT.md](TAT.md).
+
+| Метод | Зам | Тайлбар |
+|---|---|---|
+| POST | `/api/v1/integration/steps/:stepId/events` | `{ action: call\|start\|finish\|skip\|result, at? }` — HIS/LIS-ийн бодит цагаар |
+| GET | `/api/v1/integration/visits/:id/tat` | нэг ирэлтийн TAT (аудиттай) |
+| GET | `/api/v1/integration/tat?days=30&service=LAB` | нэгтгэсэн TAT тайлан |
+
+## 6. Ажилтан
 
 HIS-ийн нэвтрэлтээс ажилтны токен авна:
 
@@ -125,9 +137,11 @@ X-Api-Key: …
 | GET | `/api/v1/staff/board` | бүх ажилтан |
 | POST | `/api/v1/staff/steps/:stepId/{call,start,finish,skip}` | бүх ажилтан |
 | PATCH | `/api/v1/staff/points/:id` `{ is_open, staff_count }` | admin, reception, nurse |
+| POST | `/api/v1/staff/steps/:stepId/result` | lab, doctor, nurse, admin |
+| GET | `/api/v1/staff/tat?days=7&service=` | бүх ажилтан |
 | GET | `/api/v1/staff/analytics?days=7` | admin |
 
-## 6. Байршуулалт
+## 7. Байршуулалт
 
 ```bash
 cp .env.example .env    # TOKEN_SECRET, INTEGRATION_API_KEYS, EVENTS_WEBHOOK_* -г бөглөнө

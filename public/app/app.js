@@ -30,6 +30,42 @@ function h(tag, attrs = {}, ...children) {
 const chip = (c) => h('span', { class: `chip ${c.level}` }, h('span', { 'aria-hidden': 'true' }, c.symbol), c.label);
 const min = (x) => (x == null ? '—' : `${Math.max(0, Math.round(x))} мин`);
 const where = (p) => (p ? `${p.floor}-р давхар, ${p.room} тоот` : 'Түр хаалттай');
+const hhmm = (iso) => new Date(iso).toLocaleTimeString('mn-MN', { hour: '2-digit', minute: '2-digit', hour12: false });
+
+// ───────── TAT (үйлчилгээнд зарцуулсан хугацаа) ─────────
+const TAT_PARTS = [
+  ['wait_min', 'Хүлээлт', 'seg-wait'], ['response_min', 'Дуудлагаас орох', 'seg-resp'],
+  ['service_min', 'Үйлчилгээ', 'seg-svc'], ['other_min', 'Шилжилт, алхалт', 'seg-other'],
+];
+
+/** Ирэлтийн нийт хугацааг хэсгүүдээр нь харуулах зурвас + текст тайлбар. */
+function tatBar(t) {
+  const total = TAT_PARTS.reduce((a, [k]) => a + (t[k] || 0), 0) || 1;
+  return h('div', {},
+    h('div', { class: 'tatbar', role: 'img', 'aria-label': TAT_PARTS.map(([k, l]) => `${l} ${min(t[k])}`).join(', ') },
+      TAT_PARTS.filter(([k]) => t[k] > 0).map(([k, , cls]) => h('span', { class: cls, style: `width:${(100 * t[k]) / total}%` }))),
+    h('ul', { class: 'legend' }, TAT_PARTS.map(([k, l, cls]) => h('li', {}, h('span', { class: `sw ${cls}`, 'aria-hidden': 'true' }), `${l}: `, h('b', {}, min(t[k]))))));
+}
+
+function resultLine(r) {
+  if (!r) return null;
+  if (r.status === 'ready') return h('span', { class: 'chip low' }, h('span', { 'aria-hidden': 'true' }, '✓'), `Хариу бэлэн (${hhmm(r.ready_at)})`);
+  if (r.overdue) return h('span', { class: 'chip medium' }, h('span', { 'aria-hidden': 'true' }, '▲'), 'Хариу удахгүй гарна');
+  return h('span', { class: 'chip closed' }, h('span', { 'aria-hidden': 'true' }, '◷'), `Хариу ~${hhmm(r.expected_at)}`);
+}
+
+/** Шинжилгээ, оношилгооны хариуны төлөв (утга биш — зөвхөн бэлэн эсэх). */
+function resultsCard(s) {
+  if (!s.results?.length) return null;
+  return h('section', { class: 'card' },
+    h('h2', {}, 'Хариуны төлөв'),
+    h('ul', { class: 'list' }, s.results.map((r) => h('li', {},
+      h('div', {}, h('div', {}, r.service), h('div', { class: 'sub' },
+        r.status === 'ready' ? `${min(r.result_min)}-д гарсан` : r.overdue ? 'Хүлээгдэж буй хугацаанаас удааширч байна'
+          : `ойролцоогоор ${r.expected_in_min} минутын дараа`)),
+      resultLine(r)))),
+    h('p', { class: 'muted small' }, 'Хариу бэлэн болоход мэдэгдэнэ. Хариуг эмч тань эсвэл Эрхэм найз апп-ын «Шинжилгээний хариу» хэсгээс харна.'));
+}
 
 // ───────── Native апп руу мэдэгдэл дамжуулах ─────────
 function notifyNative(type, payload) {
@@ -70,7 +106,9 @@ function viewPre(s) {
     h('h2', {}, 'Таны өнөөдрийн үйлчилгээ'),
     h('ul', { class: 'list' }, pre.services_now.map((x) => h('li', {},
       h('div', {}, h('div', {}, x.service), h('div', { class: 'sub' },
-        x.open_points ? `${x.open_points} өрөө нээлттэй · ${x.waiting} хүн хүлээж байна · хүлээлт ~${min(x.min_wait_min)}` : 'Одоогоор хаалттай')),
+        x.open_points ? `${x.open_points} өрөө нээлттэй · ${x.waiting} хүн хүлээж байна · хүлээлт ~${min(x.min_wait_min)}` : 'Одоогоор хаалттай'),
+        x.typical_tat_min != null ? h('div', { class: 'sub' }, `Ихэвчлэн нийт ~${min(x.typical_tat_min)}`
+          + (x.typical_result_min != null ? ` · хариу ~${min(x.typical_result_min)}` : '')) : null),
       chip(x.comfort)))),
     pre.estimated_total_if_now_min != null
       ? h('p', { class: 'muted small' }, `Хэрэв одоо ирвэл бүх үйлчилгээг ойролцоогоор ${Math.round(pre.estimated_total_if_now_min)} минутад авч дуусна.`)
@@ -141,7 +179,10 @@ function viewIn(s) {
         h('div', { class: 'kpi' }, h('b', {}, c.ahead), h('small', {}, 'хүн өмнө')),
         h('div', { class: 'kpi' }, h('b', {}, min(c.wait_min)), h('small', {}, 'хүлээлт')),
         h('div', { class: 'kpi' }, h('b', {}, min(c.walk_min)), h('small', {}, 'алхах'))),
-      h('p', {}, c.message)));
+      h('p', {}, c.message),
+      c.tat ? h('p', { class: 'muted small' }, `Энэ үйлчилгээнд нийт ~${min(c.tat.expected_total_min)} зарцуулна`
+        + (c.tat.elapsed_min ? ` (одоогоор ${min(c.tat.elapsed_min)})` : '')
+        + (c.tat.result_expected_min != null ? `. Хариу ~${min(c.tat.result_expected_min)}-ын дараа гарна.` : '.')) : null));
     if (sug) {
       const b = h('button', { class: 'btn', type: 'button', onclick: async () => {
         b.disabled = true;
@@ -159,18 +200,21 @@ function viewIn(s) {
 
   const items = [
     ...s.completed.map((x) => h('li', { class: 'done' }, h('span', { class: 'dot', 'aria-hidden': 'true' }),
-      h('div', { class: 'row' }, h('span', {}, '✓ ', x.service), h('span', { class: 'muted small' }, x.status === 'skipped' ? 'алгассан' : `${min(x.wait_min)} хүлээсэн`)))),
+      h('div', { class: 'row' }, h('span', {}, '✓ ', x.service), h('span', { class: 'muted small' }, x.status === 'skipped' ? 'алгассан' : `нийт ${min(x.tat?.total_min)}`)),
+      x.status === 'done' ? h('div', { class: 'muted small' }, `хүлээлт ${min(x.wait_min)} · үйлчилгээ ${min(x.service_min)}`) : null,
+      x.result ? h('div', {}, resultLine(x.result)) : null)),
     c ? h('li', { class: 'now' }, h('span', { class: 'dot', 'aria-hidden': 'true' }),
       h('div', { class: 'row' }, h('strong', {}, c.service), h('span', { class: 'small' }, 'Одоо'))) : null,
     ...s.upcoming.map((u) => h('li', {}, h('span', { class: 'dot', 'aria-hidden': 'true' }),
       h('div', { class: 'row' }, h('span', {}, u.service), chip(u.comfort)),
-      h('div', { class: 'muted small' }, u.available ? `${where(u.point)} · ~${min(u.eta_min)}-ийн дараа` : 'Одоогоор хаалттай'))),
+      h('div', { class: 'muted small' }, u.available ? `${where(u.point)} · ~${min(u.eta_min)}-ийн дараа · нийт ~${min(u.tat_min)}` : 'Одоогоор хаалттай'))),
   ];
   out.push(h('section', { class: 'card' },
     h('h2', {}, 'Таны маршрут'),
     h('p', { class: 'muted small' }, 'Ачаалал багатай дарааллаар автоматаар эрэмбэлэв. Ачаалал өөрчлөгдөхөд шинэчлэгдэнэ.'),
     h('ol', { class: 'timeline' }, items),
     h('p', { class: 'small' }, `Эхэлснээс хойш ${min(s.visit.elapsed_min)} · Үлдсэн ~${min(s.estimated_remaining_min)}`)));
+  out.push(resultsCard(s));
 
   const fsel = h('select', { 'aria-label': 'Одоо байгаа давхар' }, [1, 2, 3, 4].map((f) => h('option', { value: f, selected: s.visit.location?.floor === f }, `${f}-р давхар`)));
   const wsel = h('select', { 'aria-label': 'Жигүүр' }, ['A', 'B'].map((w) => h('option', { value: w, selected: s.visit.location?.wing === w }, `${w} жигүүр`)));
@@ -201,9 +245,13 @@ function viewPost(s) {
   const summary = h('section', { class: 'card' },
     h('div', { class: 'center' }, h('div', { class: 'big-emoji', 'aria-hidden': 'true' }, '✅'), h('h2', {}, 'Үйлчилгээ дууслаа')),
     h('p', { class: 'center muted' }, `Нийт ${min(s.visit.elapsed_min)} зарцуулсан`),
+    s.tat ? tatBar(s.tat) : null,
+    h('h3', { class: 'mt' }, 'Үйлчилгээ бүрээр'),
     h('ul', { class: 'list' }, s.completed.map((x) => h('li', {},
-      h('div', {}, h('div', {}, x.service), h('div', { class: 'sub' }, x.point ? where(x.point) : '')),
-      h('div', { class: 'sub' }, x.status === 'skipped' ? 'алгассан' : `хүлээлт ${min(x.wait_min)} · үйлчилгээ ${min(x.service_min)}`)))));
+      h('div', {}, h('div', {}, x.service), h('div', { class: 'sub' }, x.point ? where(x.point) : ''),
+        x.status === 'done' ? h('div', { class: 'sub' }, `хүлээлт ${min(x.wait_min)} · үйлчилгээ ${min(x.service_min)}`
+          + (x.tat?.typical_min != null ? ` · ихэвчлэн ${min(x.tat.typical_min)}` : '')) : null),
+      h('div', { class: 'num-col' }, x.status === 'skipped' ? 'алгассан' : h('b', {}, min(x.tat?.total_min)))))));
 
   const npsGroup = h('div', { class: 'nps' });
   for (let i = 0; i <= 10; i++) {
@@ -244,7 +292,7 @@ function viewPost(s) {
   h('label', { class: 'field', for: 'comment' }, 'Сэтгэгдэл (заавал биш)', comment),
   h('p', { class: 'muted small' }, 'Онош, шинжилгээний хариу зэрэг эрүүл мэндийн нарийн мэдээлэл бичих шаардлагагүй.'),
   err, submit);
-  return [summary, form];
+  return [summary, resultsCard(s), form];
 }
 
 function viewClosed(s) {
@@ -253,7 +301,9 @@ function viewClosed(s) {
     h('div', { class: 'big-emoji', 'aria-hidden': 'true' }, cancelled ? '🗓' : '💚'),
     h('h2', {}, cancelled ? 'Ирэлт цуцлагдсан' : 'Баярлалаа!'),
     h('p', { class: 'muted' }, cancelled ? 'Эрхэм найз апп-аас шинэ цаг захиалах боломжтой.'
-      : 'Таны үнэлгээ хүлээн авлаа. Эрүүл энх байхыг хүсье.'))];
+      : 'Таны үнэлгээ хүлээн авлаа. Эрүүл энх байхыг хүсье.')),
+  cancelled ? null : resultsCard(s),
+  !cancelled && s.tat?.total_min ? h('section', { class: 'card' }, h('h2', {}, `Нийт ${min(s.tat.total_min)} зарцуулсан`), tatBar(s.tat)) : null];
 }
 
 async function cancelVisit() {
@@ -273,7 +323,7 @@ function update(s) {
   const active = document.activeElement;
   if (!phaseChanged && active && $view.contains(active) && ['SELECT', 'TEXTAREA', 'INPUT'].includes(active.tagName)) return;
   const views = { pre: viewPre, in: viewIn, post: viewPost, closed: viewClosed };
-  $view.replaceChildren(...views[s.phase](s));
+  $view.replaceChildren(...views[s.phase](s).filter(Boolean));
   if (focusId) document.getElementById(focusId)?.focus();
   if (phaseChanged) notifyNative('phase', { phase: s.phase });
 }
@@ -287,13 +337,14 @@ function start(token) {
   stop?.();
   stop = client.subscribe(update, {
     onCalled,
+    onResultReady: (r) => notifyNative('result_ready', { step_id: r.step_id, service: r.service }),
     onError: (e) => { if (e.status === 401) showError('Сешний хугацаа дууссан. Эрхэм найз апп-аас дахин нээнэ үү.'); },
   });
 }
 
 function tick() {
   const el = document.getElementById('clock');
-  el.textContent = new Date().toLocaleTimeString('mn-MN', { hour: '2-digit', minute: '2-digit' });
+  el.textContent = new Date().toLocaleTimeString('mn-MN', { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
 (function init() {

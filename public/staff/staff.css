@@ -25,3 +25,15 @@ th { color: var(--muted); font-weight: 600; }
 td.num, th.num { text-align: right; }
 .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .table-wrap { overflow-x: auto; }
+
+.warn { color: var(--high); font-weight: 700; font-size: .85rem; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+td.good { color: var(--ok); font-weight: 700; }
+td.fair { color: var(--mid); font-weight: 700; }
+td.bad { color: var(--high); font-weight: 700; }
+.heatmap td.heat { font-weight: 600; }
+.heatmap td.h1 { background: var(--ok-bg); color: var(--ok); }
+.heatmap td.h2 { background: var(--surface-2); }
+.heatmap td.h3 { background: var(--mid-bg); color: var(--mid); }
+.heatmap td.h4 { background: var(--high-bg); color: var(--high); }
+.point-head select { width: auto; }

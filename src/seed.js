@@ -5,17 +5,17 @@ import { tx } from './db.js';
 import { TZ_OFFSET_HOURS } from './engine/estimator.js';
 
 export const SERVICE_TYPES = [
-  { code: 'LAB', name: 'Цус, шинжилгээний дээж авах', default_minutes: 5, comfort_minutes: 10, priority: 50,
+  { code: 'LAB', name: 'Цус, шинжилгээний дээж авах', default_minutes: 5, comfort_minutes: 10, priority: 50, tat_target_min: 15, result_target_min: 60,
     prep_tips: ['Цусны шинжилгээний өмнө 8–12 цаг өлөн байна (ус уухыг зөвшөөрнө).', 'Өглөөний эм уух эсэхээ эмчээсээ асуугаарай.'] },
-  { code: 'US', name: 'Хэт авиан (ЭХО) шинжилгээ', default_minutes: 14, comfort_minutes: 15, priority: 10,
+  { code: 'US', name: 'Хэт авиан (ЭХО) шинжилгээ', default_minutes: 14, comfort_minutes: 15, priority: 10, tat_target_min: 30, result_target_min: 20,
     prep_tips: ['Хэвлийн ЭХО: 6–8 цаг өлөн байна.', 'Бага аарцгийн ЭХО: шинжилгээнээс 1 цагийн өмнө 1 литр ус ууж давсгаа дүүргэнэ.'] },
-  { code: 'XRAY', name: 'Рентген зураг', default_minutes: 7, comfort_minutes: 15, priority: 10,
+  { code: 'XRAY', name: 'Рентген зураг', default_minutes: 7, comfort_minutes: 15, priority: 10, tat_target_min: 20, result_target_min: 40,
     prep_tips: ['Төмөр эдлэл, гоёл чимэглэлээ авч ирэхгүй байх нь тохиромжтой.', 'Жирэмсэн байж болзошгүй бол ажилтанд заавал хэлнэ үү.'] },
-  { code: 'ECG', name: 'Зүрхний цахилгаан бичлэг (ЭКГ)', default_minutes: 8, comfort_minutes: 10, priority: 10,
+  { code: 'ECG', name: 'Зүрхний цахилгаан бичлэг (ЭКГ)', default_minutes: 8, comfort_minutes: 10, priority: 10, tat_target_min: 20, result_target_min: 15,
     prep_tips: ['Шинжилгээний өмнө 10 минут тайван амраарай.', 'Биеийн тос, крем түрхэхгүй байх.'] },
-  { code: 'GP', name: 'Эмчийн үзлэг', default_minutes: 18, comfort_minutes: 20, priority: 0,
+  { code: 'GP', name: 'Эмчийн үзлэг', default_minutes: 18, comfort_minutes: 20, priority: 0, tat_target_min: 40, result_target_min: null,
     prep_tips: ['Өмнөх шинжилгээний хариу, ууж буй эмийн жагсаалтаа бэлдээрэй.'] },
-  { code: 'PAY', name: 'Төлбөр тооцоо', default_minutes: 4, comfort_minutes: 5, priority: -10, prep_tips: [] },
+  { code: 'PAY', name: 'Төлбөр тооцоо', default_minutes: 4, comfort_minutes: 5, priority: -10, tat_target_min: 10, result_target_min: null, prep_tips: [] },
 ];
 
 export const SERVICE_POINTS = [
@@ -62,8 +62,9 @@ export function seedOrg(db, orgId = 'clinico', name = 'Клинико эмнэл
     const typeIds = {};
     for (const t of SERVICE_TYPES) {
       const id = `${orgId}-${t.code.toLowerCase()}`;
-      db.prepare(`INSERT OR IGNORE INTO service_types (id, org_id, code, name, default_minutes, comfort_minutes, priority, prep_tips)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, orgId, t.code, t.name, t.default_minutes, t.comfort_minutes, t.priority, JSON.stringify(t.prep_tips));
+      db.prepare(`INSERT OR IGNORE INTO service_types (id, org_id, code, name, default_minutes, comfort_minutes, priority, prep_tips,
+        tat_target_min, result_target_min) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, orgId, t.code, t.name, t.default_minutes,
+        t.comfort_minutes, t.priority, JSON.stringify(t.prep_tips), t.tat_target_min ?? null, t.result_target_min ?? null);
       typeIds[t.code] = id;
     }
     for (const p of SERVICE_POINTS) {
@@ -104,7 +105,8 @@ export function seedHistory(db, orgId = 'clinico', { days = 21, now = new Date()
     const insVisit = db.prepare(`INSERT INTO visits (id, org_id, patient_ref, status, scheduled_at, checked_in_at, completed_at, created_at)
       VALUES (?, ?, ?, 'completed', ?, ?, ?, ?)`);
     const insStep = db.prepare(`INSERT INTO visit_steps (id, visit_id, org_id, service_type_id, service_point_id, requires, status,
-      ticket_no, predicted_wait_min, queued_at, called_at, started_at, ended_at) VALUES (?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?, ?, ?)`);
+      ticket_no, predicted_wait_min, queued_at, called_at, started_at, ended_at, result_ready_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'done', ?, ?, ?, ?, ?, ?, ?)`);
     const insSurvey = db.prepare(`INSERT INTO surveys (id, visit_id, org_id, overall, wait_rating, staff_rating, guide_rating, nps,
       step_ratings, tags, comment, needs_followup, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, NULL, ?, ?)`);
     for (let d = days; d >= 1; d--) {
@@ -154,7 +156,8 @@ export function seedHistory(db, orgId = 'clinico', { days = 21, now = new Date()
           totalWait += waitMin;
           stepRows.push([randomUUID(), visitId, orgId, type.id, chosen.id, JSON.stringify(s.requires || []),
             `${type.code}-${chosen.room}-H`, Math.max(0, waitMin * (0.7 + rand() * 0.6)),
-            iso(t), iso(start), iso(start), iso(end)]);
+            iso(t), iso(Math.max(t, start - (0.5 + rand() * 2) * 60000)), iso(start), iso(end),
+            type.result_target_min ? iso(end + lognormal(type.result_target_min * 0.75) * 60000) : null]);
           t = end + (1 + rand() * 3) * 60000;
         }
         insVisit.run(visitId, orgId, randomUUID(), iso(arrive), iso(arrive), iso(t), iso(arrive));

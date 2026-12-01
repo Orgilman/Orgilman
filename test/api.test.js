@@ -247,3 +247,65 @@ test('серверийн алдаа: хэрэглэгчид зөвхөн error_i
   const j = await r.json();
   assert.equal(j.error.code, 'bad_request');
 });
+
+test('HIS интеграц: бодит цагаар (at) урсгал илгээж TAT тооцоолох, хариу бэлэн', async () => {
+  const key = 'key-clinico-0123456789';
+  const v = await newVisit([{ service_code: 'XRAY' }]);
+  await call('POST', `/api/v1/visits/${v.visit_id}/checkin`, { token: v.patient_token, body: {} });
+  const g = await call('GET', `/api/v1/visits/${v.visit_id}/guide`, { token: v.patient_token });
+  const stepId = g.body.current.step_id;
+  const t0 = new Date(now);
+  advance(30);
+  const ev = (action, offsetMin) => call('POST', `/api/v1/integration/steps/${stepId}/events`, { key,
+    body: { action, at: new Date(t0.getTime() + offsetMin * 60000).toISOString() } });
+  assert.equal((await ev('call', 4)).status, 200);
+  assert.equal((await ev('start', 3)).status, 400, 'дуудлагаас өмнөх цаг');
+  assert.equal((await ev('start', 6)).status, 200);
+  assert.equal((await ev('finish', 13)).status, 200);
+  assert.equal((await call('POST', `/api/v1/integration/steps/${stepId}/events`, { key, body: { action: 'result', at: new Date(now.getTime() + 3600000).toISOString() } })).status, 400, 'ирээдүйн цаг');
+  assert.equal((await call('POST', `/api/v1/integration/steps/${stepId}/events`, { key, body: { action: 'nope' } })).status, 400);
+  const res = await ev('result', 28);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.result_min, 15);
+  assert.ok(events.some((e) => e.type === 'step.result_ready' && e.data.step_id === stepId && e.data.result_tat_min === 15));
+
+  const vt = await call('GET', `/api/v1/integration/visits/${v.visit_id}/tat`, { key });
+  const x = vt.body.steps[0];
+  assert.deepEqual([x.wait_min, x.response_min, x.service_min, x.total_min, x.result_min], [4, 2, 7, 13, 15]);
+  assert.ok(db.prepare(`SELECT 1 FROM audit_log WHERE resource_type = 'visit_tat' AND action = 'read'`).get());
+  // Б байгууллагын түлхүүрээр хандахгүй
+  assert.equal((await call('GET', `/api/v1/integration/visits/${v.visit_id}/tat`, { key: 'key-other-0123456789' })).status, 404);
+  assert.equal((await call('POST', `/api/v1/integration/steps/${stepId}/events`, { key: 'key-other-0123456789', body: { action: 'result' } })).status, 404);
+
+  // Мобайл: өөрийн TAT
+  const mine = await call('GET', `/api/v1/visits/${v.visit_id}/tat`, { token: v.patient_token });
+  assert.equal(mine.status, 200);
+  assert.equal(mine.body.steps[0].result.status, 'ready');
+
+  const rep = await call('GET', '/api/v1/integration/tat?days=1&service=XRAY', { key });
+  assert.equal(rep.status, 200);
+  assert.equal(rep.body.services.length, 1);
+  assert.ok(rep.body.services[0].n >= 1);
+});
+
+test('TAT эрх: бүх ажилтан тайлан харна, хариу тэмдэглэх нь лаб/эмч/сувилагч/админ', async () => {
+  const cashier = issueStaffToken({ orgId: 'clinico', userId: 'c-2', role: 'cashier' }, cfg, now.getTime());
+  const lab = issueStaffToken({ orgId: 'clinico', userId: 'l-1', role: 'lab' }, cfg, now.getTime());
+  assert.equal((await call('GET', '/api/v1/staff/tat?days=7', { token: cashier })).status, 200);
+  const v = await newVisit([{ service_code: 'ECG' }]);
+  await call('POST', `/api/v1/visits/${v.visit_id}/checkin`, { token: v.patient_token, body: {} });
+  const sid = (await call('GET', `/api/v1/visits/${v.visit_id}/guide`, { token: v.patient_token })).body.current.step_id;
+  await call('POST', `/api/v1/staff/steps/${sid}/start`, { token: lab });
+  advance(8);
+  await call('POST', `/api/v1/staff/steps/${sid}/finish`, { token: lab });
+  advance(5);
+  assert.equal((await call('POST', `/api/v1/staff/steps/${sid}/result`, { token: cashier })).status, 403);
+  assert.equal((await call('POST', `/api/v1/staff/steps/${sid}/result`, { token: staffB })).status, 404, 'өөр байгууллага');
+  const r = await call('POST', `/api/v1/staff/steps/${sid}/result`, { token: lab });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.result_min, 5);
+  const t = await call('GET', '/api/v1/staff/tat?days=1', { token: lab });
+  const ecg = t.body.services.find((s) => s.code === 'ECG');
+  assert.ok(ecg.result.n >= 1);
+  assert.equal((await call('GET', '/api/v1/staff/tat', { token: v.patient_token })).status, 403);
+});

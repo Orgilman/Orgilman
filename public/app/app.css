@@ -182,3 +182,17 @@ legend { font-weight: 700; margin-bottom: 6px; padding: 0; }
 .foot { max-width: 560px; margin: 0 auto; padding: 8px 16px 24px; text-align: center; }
 .big-emoji { font-size: 3rem; }
 [hidden] { display: none !important; }
+
+/* TAT */
+.tatbar { display: flex; height: 14px; border-radius: 999px; overflow: hidden; background: var(--surface-2); margin: 12px 0 8px; gap: 2px; }
+.tatbar span { display: block; min-width: 3px; }
+.seg-wait { background: var(--mid); }
+.seg-resp { background: var(--focus); }
+.seg-svc { background: var(--brand); }
+.seg-other { background: var(--muted); }
+.legend { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; font-size: .85rem; }
+.legend li { line-height: 1.4; }
+.legend .sw { margin-right: 6px; vertical-align: middle; }
+.legend .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; flex: none; }
+.num-col { text-align: right; white-space: nowrap; }
+.mt { margin-top: 14px; }
