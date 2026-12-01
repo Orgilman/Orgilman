@@ -57,6 +57,7 @@ SECTIONS = [
     ("file", os.path.join(REPORTS, "parts", "Шударга үнэлгээний систем.md"), None),
     ("file", os.path.join(REPORTS, "Цалин ба цагийн систем.md"), None),
     ("optional_file", os.path.join(REPORTS, "Сарын цалингийн систем.md"), None),
+    ("file", os.path.join(REPORTS, "parts", "Жигд ачааллын удирдлагын тогтолцоо.md"), None),
     ("section", MAIN, "Монголын нөхцөл"),
     ("section", MAIN, "Хэрэгжүүлэх зөвлөмж"),
     ("section", MAIN, "Эх сурвалж"),
